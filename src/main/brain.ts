@@ -5,37 +5,58 @@
 
 import { execFile, spawn, ChildProcess } from 'child_process'
 import { existsSync, readFileSync, rmSync } from 'fs'
-import { join, extname } from 'path'
+import { join, extname, delimiter } from 'path'
 import { homedir, tmpdir } from 'os'
 import type { BrainBackend, BrainRequest, BrainResult, BrainStatus, BrainTier, LocalModelInfo } from '../shared/types'
 
-// Electron apps launched from Finder/Dock inherit a minimal PATH that misses
-// Homebrew and user bins — resolve the CLIs explicitly and augment PATH.
-const CLI_DIRS = [
-  '/opt/homebrew/bin',
-  '/usr/local/bin',
-  join(homedir(), '.local', 'bin'),
-  join(homedir(), 'bin'),
-  join(homedir(), '.npm-global', 'bin'),
-  '/usr/bin'
-]
+// Electron apps launched from Finder/Dock (or Explorer) inherit a minimal PATH
+// that misses Homebrew and user bins — resolve the CLIs explicitly and augment
+// PATH. The two platforms keep their CLIs in completely different places, so
+// the search list is per-platform.
+const WIN = process.platform === 'win32'
+
+const CLI_DIRS = WIN
+  ? [
+      join(process.env.APPDATA || join(homedir(), 'AppData', 'Roaming'), 'npm'),
+      join(homedir(), '.local', 'bin'),
+      join(homedir(), 'bin'),
+      join(process.env.LOCALAPPDATA || join(homedir(), 'AppData', 'Local'), 'Microsoft', 'WinGet', 'Links')
+    ]
+  : [
+      '/opt/homebrew/bin',
+      '/usr/local/bin',
+      join(homedir(), '.local', 'bin'),
+      join(homedir(), 'bin'),
+      join(homedir(), '.npm-global', 'bin'),
+      '/usr/bin'
+    ]
+
+// On Windows an npm-installed CLI is a .cmd shim, not an extensionless binary.
+const CLI_EXTS = WIN ? ['.cmd', '.exe', '.bat', ''] : ['']
 
 // The ChatGPT desktop app bundles a signed, version-matched codex that shares
 // the user's ChatGPT sign-in — prefer it over any npm-installed copy.
 const CODEX_BUNDLED = '/Applications/ChatGPT.app/Contents/Resources/codex'
 
 function resolveCli(name: string): string {
-  if (name === 'codex' && existsSync(CODEX_BUNDLED)) return CODEX_BUNDLED
+  if (name === 'codex' && !WIN && existsSync(CODEX_BUNDLED)) return CODEX_BUNDLED
   for (const dir of CLI_DIRS) {
-    const p = join(dir, name)
-    if (existsSync(p)) return p
+    for (const ext of CLI_EXTS) {
+      const p = join(dir, name + ext)
+      if (existsSync(p)) return p
+    }
   }
   return name // hope PATH has it
 }
 
+/** .cmd/.bat shims are scripts, not executables — they only run through a shell. */
+function needsShell(bin: string): boolean {
+  return WIN && /\.(cmd|bat)$/i.test(bin)
+}
+
 function brainEnv(): NodeJS.ProcessEnv {
-  const extra = CLI_DIRS.join(':')
-  return { ...process.env, PATH: `${process.env.PATH ?? ''}:${extra}` }
+  const extra = CLI_DIRS.join(delimiter)
+  return { ...process.env, PATH: `${process.env.PATH ?? ''}${delimiter}${extra}` }
 }
 
 const CLAUDE_TIER_MODEL: Record<BrainTier, string | null> = {
@@ -214,7 +235,8 @@ async function runLocal(req: BrainRequest, started: number): Promise<BrainResult
 
 function which(cmd: string, args: string[]): Promise<string | null> {
   return new Promise((resolve) => {
-    execFile(resolveCli(cmd), args, { timeout: 15000, env: brainEnv() }, (err, stdout) => {
+    const bin = resolveCli(cmd)
+    execFile(bin, args, { timeout: 15000, env: brainEnv(), shell: needsShell(bin) }, (err, stdout) => {
       if (err) resolve(null)
       else resolve(stdout.trim().split('\n')[0] || 'available')
     })
@@ -378,9 +400,12 @@ export async function brainRun(req: BrainRequest, backend: BrainBackend): Promis
 
   const runOnce = (extraNudge?: string): Promise<string> =>
     new Promise((resolve, reject) => {
-      const child = spawn(resolveCli(call.cmd), call.args, {
+      const bin = resolveCli(call.cmd)
+      const child = spawn(bin, call.args, {
         env: brainEnv(),
-        stdio: ['pipe', 'pipe', 'pipe']
+        stdio: ['pipe', 'pipe', 'pipe'],
+        shell: needsShell(bin),
+        windowsHide: true
       })
       running.set(req.id, child)
       let out = ''

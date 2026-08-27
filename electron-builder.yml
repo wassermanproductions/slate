@@ -1,0 +1,28 @@
+appId: com.wassermanproductions.slate
+productName: Slate
+directories:
+  output: release
+files:
+  - out/**
+  - package.json
+  # src/main/index.ts loads the window/tray icon from ../../build/icon.png
+  # relative to out/main — it must ship or the app starts iconless.
+  - build/icon.png
+# data/*.json is imported by the renderer at build time, so Vite already
+# inlines it into the bundle — no need to ship the folder.
+win:
+  icon: build/icon.png
+  artifactName: 'Slate-Setup.${ext}'
+  target: nsis
+mac:
+  category: public.app-category.video
+  icon: build/icon.png
+  identity: null
+  target:
+    - target: dmg
+      arch: [arm64]
+linux:
+  icon: build/icon.png
+  category: AudioVideo
+  target: AppImage
+npmRebuild: false
